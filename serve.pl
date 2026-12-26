@@ -69,7 +69,10 @@ sub room_json {
   return '{"code":'.jstr($r->{code}).',"seed":'.(0+$r->{seed}).',"world":'.jstr($r->{world}).
     ',"started":'.($r->{started}?1:0).',"host":'.jstr($r->{host}).',"players":['.$players.']}';
 }
-sub field_str { my ($body,$k)=@_; return $body =~ /"$k"\s*:\s*"((?:[^"\\]|\\.)*)"/ ? do { my $v=$1; $v=~s/\\(.)/$1/g; $v } : ''; }
+sub field_str { my ($body,$k)=@_; return $body =~ /"$k"\s*:\s*"((?:[^"\\]|\\.)*)"/ ? do { my $v=$1;
+  $v =~ s/\\u([0-9a-fA-F]{4})/chr(hex($1))/ge;
+  $v =~ s/\\n/\n/g; $v =~ s/\\(.)/$1/g;
+  utf8::encode($v) if utf8::is_utf8($v); $v } : ''; }
 sub field_num { my ($body,$k)=@_; return $body =~ /"$k"\s*:\s*(-?\d+(?:\.\d+)?)/ ? $1 : 0; }
 
 while (my $c = $server->accept) {

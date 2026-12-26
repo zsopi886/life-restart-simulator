@@ -1119,6 +1119,7 @@ body.no-fx .hero .burst{display:none}
     <div class="mp-players" id="roomPlayers"></div>
     <p class="mp-hint" id="roomHint" style="text-align:center"></p>
     <button class="nextbtn" id="btnRoomStart" style="display:none">开始竞速 →</button>
+    <button class="nextbtn" id="btnRoomEnter" style="display:none">房主已开始，进入竞速 →</button>
     <button class="nextbtn" id="btnRoomRestart" style="display:none">再来一局（新种子）→</button>
     <button class="ghostbtn" id="btnRoomLeave">退出房间，回首页</button>
   </section>
@@ -1133,7 +1134,7 @@ body.no-fx .hero .burst{display:none}
     <button class="nextbtn" id="btnGalleryBack">返回</button>
   </section>
 
-  <p class="foot-note">世界观与人物设定按原著整理，事件为同人趣味创作。<br>活得久一点，读者们都在看着你。<br><span style="opacity:.75">2026-12-26 更新版 · 原著时间线门控</span></p>
+  <p class="foot-note">世界观与人物设定按原著整理，事件为同人趣味创作。<br>活得久一点，读者们都在看着你。<br><span style="opacity:.75">2026-12-26 更新版 · 联机加入修复</span></p>
 </div>
 <div class="sound-ctl" id="soundCtl">
   <button id="btnSettings" aria-label="打开设置">⚙<span class="sc-label"> 设置</span></button>
@@ -13404,6 +13405,14 @@ function mpEsc(s){
   });
 }
 function mpDataOk(d){return !!d&&!d.__error&&!d.error;}
+/* 服务器的 started 可能是 1 / "1" / true，统一解析，别只认布尔值
+   （只认 boolean 时房主本地能进、加入者轮询到 started=1 却判定未开始，卡在等待页）。 */
+function mpTruthyFlag(v){
+  if(v===true)return true;
+  if(typeof v==="number")return v>0;
+  if(typeof v==="string")return /^(1|true|yes|started|playing|play|run|游戏|进行)/i.test(v.trim());
+  return false;
+}
 function mpErrMsg(d){return d?(d.__error||d.error||""):"";}
 function apiFetch(path,method,body){
   return new Promise(function(resolve){
@@ -13525,7 +13534,7 @@ function mpPublicRoomVisible(r){
     var fin=parseInt(r.finishedCount!==undefined?r.finishedCount:r.finished,10);
     if(!isNaN(n)&&!isNaN(fin)&&n>0&&fin>=n)return false;
   }
-  var started=!!r.started||/start|play|游戏|进行/i.test(status);
+  var started=mpTruthyFlag(r.started)||/start|play|游戏|进行/i.test(status);
   if(started){
     var ts=r.started_at!==undefined?r.started_at:
       (r.startedAt!==undefined?r.startedAt:
@@ -13573,7 +13582,7 @@ function mpRenderPublicRooms(rooms){
     var n=Array.isArray(r.players)?r.players.length:parseInt(r.players,10);
     if(isNaN(n))n=parseInt(r.playerCount,10);
     if(isNaN(n))n=0;
-    var started=!!r.started||/start|play|游戏|进行/i.test(String(r.status||r.phase||""));
+    var started=mpTruthyFlag(r.started)||/start|play|游戏|进行/i.test(String(r.status||r.phase||""));
     var mine=!!(MP&&MP.code&&code&&String(MP.code)===code);
     return '<div class="pub-room"><div class="pub-info">'+
       '<div class="pub-world">《'+mpEsc(worldTitle)+'》</div>'+
@@ -13677,17 +13686,33 @@ function mpApplyRoom(data,opts){
   else if(opts.code)MP.code=String(opts.code);
   if(data.seed!==undefined&&data.seed!==null&&data.seed!=="")MP.seed=data.seed;
   var rawWorld=data.world!==undefined?data.world:(data.wid!==undefined?data.wid:data.worldId);
-  if(rawWorld!==undefined&&rawWorld!==null&&rawWorld!==""){
+  if(rawWorld!==undefined&&rawWorld!==null&&String(rawWorld).trim()!==""){
     MP.worldRaw=rawWorld;
     MP.wid=mpWorldWid(rawWorld,MP.seed);
-  }else if(!MP.wid){
-    MP.wid=mpWorldWid(null,MP.seed!==null?MP.seed:MP.code);
+  }else if(opts.wid&&WORLDS[opts.wid]){
+    /* 创建时本地选定的世界（英文 key 已发给服务器，响应没带回来先用本地的） */
+    MP.worldRaw=opts.wid;
+    MP.wid=opts.wid;
+  }else{
+    /* 服务器 world 为空/未知也不能卡住：全员按同一种子推导同一个世界，
+       房主与加入者推导结果一致，照样同世界开局。种子变了（重开）重新推导。 */
+    MP.worldRaw=rawWorld;
+    MP.wid=mpWorldWid(null,MP.seed!==null&&MP.seed!==undefined?MP.seed:MP.code);
   }
   var players=mpNormalizePlayers(data.players);
   if(players)MP.players=players;
-  if(typeof data.started==="boolean")MP.started=data.started;
-  else if(data.status!==undefined&&/start|play|游戏|进行/i.test(String(data.status)))MP.started=true;
-  else if(data.phase!==undefined&&/start|play|游戏|进行/i.test(String(data.phase)))MP.started=true;
+  var startedFlag=null;
+  if(data.started!==undefined&&data.started!==null)startedFlag=mpTruthyFlag(data.started);
+  else if(data.isStarted!==undefined&&data.isStarted!==null)startedFlag=mpTruthyFlag(data.isStarted);
+  if(startedFlag!==null){
+    MP.started=startedFlag;
+  }else if(/start|play|游戏|进行/i.test(String(data.status||data.phase||""))){
+    MP.started=true;
+  }else if(MP.players&&MP.players.some(function(pl){
+      return mpStatusKind(pl.status)==="playing";})){
+    /* 没带 started 字段但已有人在游戏中：说明房主已开始 */
+    MP.started=true;
+  }
   var hostId=data.hostId!==undefined?data.hostId:(data.ownerId!==undefined?data.ownerId:
     (typeof data.host==="string"?data.host:(typeof data.owner==="string"?data.owner:null)));
   if(hostId!==null&&hostId!==undefined)MP.hostId=String(hostId);
@@ -13734,6 +13759,8 @@ function mpMaybeAutoBegin(){
 }
 function beginOnlineRun(){
   if(!MP||MP.phase==="playing")return;
+  if(!MP.wid||!WORLDS[MP.wid])
+    MP.wid=mpWorldWid(null,MP.seed!==null&&MP.seed!==undefined?MP.seed:MP.code);
   mpForgetLeftRoom(MP.code);
   MP.phase="playing";MP.myResult=null;MP.finishSubmitted=false;MP.newRoundReady=false;
   mpStopRoomPoll();mpStopSettlePoll();
@@ -13805,13 +13832,18 @@ function renderRoom(){
   mpRenderPlayers($("roomPlayers"));
   var n=MP.players?MP.players.length:0;
   var startBtn=$("btnRoomStart"),restartBtn=$("btnRoomRestart"),hint=$("roomHint");
-  startBtn.style.display=(MP.isHost&&MP.phase==="lobby")?"block":"none";
+  var enterBtn=$("btnRoomEnter");
+  var canEnter=MP.phase==="lobby"&&MP.started&&!mpAllFinished();
+  startBtn.style.display=(MP.isHost&&MP.phase==="lobby"&&!MP.started)?"block":"none";
   startBtn.textContent="开始竞速（"+Math.max(1,n)+" 人）→";
+  if(enterBtn)enterBtn.style.display=canEnter?"block":"none";
   restartBtn.style.display=(MP.isHost&&MP.phase==="finished")?"block":"none";
   if(MP.phase==="finished"){
     hint.textContent=MP.isHost?
       "本局已结束。点「再来一局」换新种子重开，朋友们会自动进入新一局（或等你点开始）。":
       "本局已结束，等待房主重开新种子……房主重开后会自动进入新一局。";
+  }else if(MP.started){
+    hint.textContent="房主已开始竞速，正在进入同一种子的人生……如果没自动进去，点下方「进入竞速」。";
   }else if(MP.isHost){
     hint.textContent=n>1?"人到齐了就点开始，全员会同时进入同一种子的人生。":
       "把房间码发给朋友，等他们加入后再开始；一个人也能先开始试玩。";
@@ -13846,16 +13878,16 @@ function renderMpBoard(){
   roomBtn.style.display=MP.isHost?"block":"none";
   mpRenderOnline();
 }
-/* ---- 轮询（房间/结算各 5 秒，防重入、后台暂停，防微信闪退） ---- */
+/* ---- 轮询（房间/结算各 2 秒，防重入、后台暂停，防微信闪退） ---- */
 function mpStopRoomPoll(){if(mpRoomTimer){clearInterval(mpRoomTimer);mpRoomTimer=null;}}
 function mpStopSettlePoll(){if(mpSettleTimer){clearInterval(mpSettleTimer);mpSettleTimer=null;}}
 function mpStartRoomPoll(){
   if(mpRoomTimer||!MP)return;
-  mpRoomTimer=setInterval(mpPollRoom,5000);
+  mpRoomTimer=setInterval(mpPollRoom,2000);
 }
 function mpStartSettlePoll(){
   if(mpSettleTimer||!MP)return;
-  mpSettleTimer=setInterval(mpPollSettle,5000);
+  mpSettleTimer=setInterval(mpPollSettle,2000);
 }
 function mpFetchState(done){
   if(!MP||!MP.code){done(null);return;}
@@ -13928,7 +13960,12 @@ function mpCreateRoom(){
   var btn=$("btnCreateRoom");btn.disabled=true;
   var pubBox=$("mpPublic");
   var isPublic=!pubBox||pubBox.checked;
-  apiFetch("/api/room/create","POST",{id:playerId,name:playerName,public:isPublic?1:0}).then(function(data){
+  var worldKeys=Object.keys(WORLDS);
+  var createWid=worldKeys[Math.floor(Math.random()*worldKeys.length)];
+  /* world 必须发英文 key（如 reader），发中文名服务器存不下会回空字符串，
+     加入者就拿不到世界。 */
+  apiFetch("/api/room/create","POST",{id:playerId,name:playerName,public:isPublic?1:0,
+    world:createWid,wid:createWid}).then(function(data){
     btn.disabled=!mpApiOk;
     if(!mpDataOk(data)||!data.code){
       toast(mpErrMsg(data)||"创建房间失败：联机仅服务器版可用，或稍后再试",true);
@@ -13937,7 +13974,7 @@ function mpCreateRoom(){
     }
     var oldCode=MP&&MP.code;
     MP=null;
-    mpApplyRoom(data,{isHost:true});
+    mpApplyRoom(data,{isHost:true,wid:createWid});
     mpForgetLeftRoom(MP.code);
     if(oldCode&&String(oldCode)!==String(MP.code))mpSendLeave(oldCode,false);
     MP.phase="lobby";MP.started=false;
@@ -13977,7 +14014,8 @@ function mpJoinRoom(codeOverride){
 function mpStartRoom(){
   if(!MP||!MP.isHost)return;
   var btn=$("btnRoomStart");btn.disabled=true;
-  apiFetch("/api/room/start","POST",{code:MP.code,id:playerId}).then(function(data){
+  apiFetch("/api/room/start","POST",{code:MP.code,id:playerId,
+    world:MP.wid,wid:MP.wid}).then(function(data){
     btn.disabled=false;
     if(!MP)return;
     if(mpDataOk(data)){
@@ -14039,7 +14077,7 @@ function mpOnFinishLife(score){
   MP.myResult={
     code:MP.code,id:playerId,name:playerName,score:score,
     rank:gradeOf(score,G),age:G.age,title:titleOf(),
-    world:(MP.worldRaw!==undefined&&MP.worldRaw!==null)?MP.worldRaw:G.world.title
+    world:MP.wid||G.wid
   };
   renderMpBoard();
   mpSubmitFinish(function(){renderMpBoard();});
@@ -14068,6 +14106,13 @@ function mpInit(){
     }else copyTextFallback(text,done);
   };
   $("btnRoomStart").onclick=function(){SFX.ensure();mpStartRoom();};
+  var enterBtn=$("btnRoomEnter");
+  if(enterBtn)enterBtn.onclick=function(){
+    SFX.ensure();
+    if(!MP)return;
+    if(MP.started&&MP.phase==="lobby"&&!mpAllFinished())beginOnlineRun();
+    else{toast("房主还没开始，开始后会自动进入",true);mpPollRoom();}
+  };
   $("btnRoomRestart").onclick=function(){SFX.ensure();mpRestartRoom();};
   $("btnRoomLeave").onclick=function(){
     mpClearRoom();
@@ -14157,7 +14202,7 @@ function paintSettings(){
   paintSeg("setFsSeg","data-fs",SETTINGS.fontSize);
   paintSoundCtl();
 }
-var GAME_VERSION="2026-12-26 更新版 · 原著时间线门控";
+var GAME_VERSION="2026-12-26 更新版 · 联机加入修复";
 /* 问题反馈：先 POST 同源 /api/feedback（服务器版）；连不上/接口不存在
    （如 GitHub Pages 单机版）时降级到 GitHub Issues 新建页并预填。
    防刷：描述限 700 字、联系方式限 80 字、两次提交至少间隔 60 秒。 */
