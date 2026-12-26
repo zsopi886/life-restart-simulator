@@ -181,6 +181,33 @@ while (my $c = $server->accept) {
         my $r = $s->{rooms}{$q{code}//''} or return '{"error":"room_not_found"}';
         return room_json($r); });
       $jout->($out);
+    } elsif ($route eq '/api/daily/submit') {
+      my $date = substr(field_str($body,'date'),0,10); $date =~ s/[^0-9-]//g;
+      my $score = field_num($body,'score'); my $age = field_num($body,'age');
+      my $rank = substr(field_str($body,'rank'),0,8);
+      my $title = substr(field_str($body,'title'),0,40);
+      for ($rank,$title) { s/[\t\r\n]+/ /g; }
+      if ($date =~ /^\d{4}-\d{2}-\d{2}$/) {
+        if (open my $fh, '>>', "$root/daily.txt") {
+          print $fh join("\t",$date,0+$score,$name,$rank,0+$age,$title,time()),"\n";
+          close $fh;
+        }
+      }
+      $jout->('{"ok":1}');
+    } elsif ($route eq '/api/daily') {
+      my $date = substr($q{date}//'',0,10); $date =~ s/[^0-9-]//g;
+      my @rows;
+      if (open my $fh, '<', "$root/daily.txt") {
+        while (my $line=<$fh>) { chomp $line; my @f=split /\t/,$line;
+          next unless ($f[0]//'') eq $date;
+          push @rows, {score=>0+$f[1],name=>$f[2],rank=>$f[3],age=>0+$f[4],title=>$f[5]}; }
+        close $fh;
+      }
+      @rows = sort { $b->{score} <=> $a->{score} } @rows;
+      @rows = @rows[0..($#rows<49?$#rows:49)] if @rows;
+      my $list = join(',', map { '{"name":'.jstr($_->{name}).',"score":'.$_->{score}.
+        ',"rank":'.jstr($_->{rank}).',"age":'.$_->{age}.',"title":'.jstr($_->{title}).'}' } @rows);
+      $jout->('{"date":'.jstr($date).',"list":['.$list.']}');
     } elsif ($route eq '/api/feedback') {
       my $type = substr(field_str($body,'type'),0,16);
       my $text = substr(field_str($body,'text'),0,2000);
