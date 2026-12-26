@@ -181,6 +181,21 @@ while (my $c = $server->accept) {
         my $r = $s->{rooms}{$q{code}//''} or return '{"error":"room_not_found"}';
         return room_json($r); });
       $jout->($out);
+    } elsif ($route eq '/api/feedback') {
+      my $type = substr(field_str($body,'type'),0,16);
+      my $text = substr(field_str($body,'text'),0,2000);
+      my $contact = substr(field_str($body,'contact'),0,64);
+      my $version = substr(field_str($body,'version'),0,64);
+      my $world = substr(field_str($body,'world'),0,32);
+      $text =~ s/[\r\n]+/ /g; $type =~ s/[\r\n]+/ /g;
+      $contact =~ s/[\r\n]+/ /g; $version =~ s/[\r\n]+/ /g; $world =~ s/[\r\n]+/ /g;
+      if (length $text) {
+        if (open my $fh, '>>', "$root/feedback.txt") {
+          print $fh join("\t", time(), $type, $world, $version, $contact, $text), "\n";
+          close $fh;
+        }
+      }
+      $jout->('{"ok":1}');
     } else {
       if (open my $fh, '<', "$root/index.html") { local $/; my $data=<$fh>; close $fh;
         $respond->(200, 'text/html; charset=utf-8', $data // ''); }
